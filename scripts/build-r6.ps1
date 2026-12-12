@@ -9,6 +9,7 @@ $exe = Join-Path $build 'r6.exe'
     src/driver/r6.c src/loader/ir.c src/codegen-x64/win64.c `
     src/codegen-x64/asm_win64.c src/codegen-x64/coff.c src/codegen-x64/elf64.c `
     src/codegen-x64/peephole.c src/codegen-x64/regalloc.c src/codegen-x64/text.c `
+    src/codegen-x64/pe_link.c `
     -o $exe
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Output $exe

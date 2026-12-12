@@ -158,10 +158,18 @@ integer return is in `RAX` and a float in `XMM0`. `orbit_print` is
 
 ### Link inputs
 
-Win64: `ld -m i386pep -Bdynamic --stack 16777216`, the module object,
-`--start-group libruntime_net.a [sqlite3.lib] [-lws2_32] -lmingw32 -lgcc
--lmingwex -lmsvcrt -lkernel32 -ladvapi32 --end-group` and, depending on the
-entry, `crt2.o`/`crtbegin.o`/`crtend.o` or `msvcrt.dll` (D-M1-104). It does not
+Win64 own-entry modules (D-M1-104) link with R6's own PE linker
+(`src/codegen-x64/pe_link.c`), not GNU ld. It reads the module object, the
+runtime archive and the same code and import archives, applies the four
+relocation types those inputs carry (REL32, ADDR32NB, SECREL, ADDR64),
+collapses COMDAT copies to the first, and emits the import, TLS and
+base-relocation directories itself. The stack reserve stays 16777216.
+Modules that keep `main` still link through GNU ld
+(`ld -m i386pep -Bdynamic`, the module object, `--start-group
+libruntime_net.a [sqlite3.lib] [-lws2_32] -lmingw32 -lgcc -lmingwex
+-lmsvcrt -lkernel32 -ladvapi32 --end-group`, `crt2.o`/`crtbegin.o`/
+`crtend.o`). `R6_NO_PE_LINK=1` forces the ld path for own-entry modules.
+It does not
 include `user32`, `shell32` or `pthread`: no runtime member or pinned `extern fn`
 references one of their symbols, and each library costs about 1 ms per link
 (D-M1-122).
@@ -192,8 +200,9 @@ the exit status. A missing or duplicate `main` is not supported.
   runtime directory is `--runtime-dir`, then `R6_RUNTIME_DIR`, then
   `.r6-build/runtime-win64` on Windows or `.r6-build/runtime-linux-x64` on
   Linux. The driver writes temporaries only under its local build or temp
-  directory, invokes GNU `ld`, and deletes them on success; it keeps the output
-  only when the link succeeded.
+  directory, invokes GNU `ld` (or the PE linker, for own-entry Win64
+  modules), and deletes them on success; it keeps the output only when
+  the link succeeded.
 - A one-line diagnostic on stderr:
   `r6: <file>:<line>:<col>: error[<code>]: <message>`, with a nonzero exit. JSON
   errors point at the token; semantic and codegen errors point at the
