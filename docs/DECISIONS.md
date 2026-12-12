@@ -6571,3 +6571,23 @@ English. Documents retired on 2026-10-31, such as `M1_REPORT.md` and
     129/129, `suite_std_native` 24/24, `runtime_module_native` 6/6.
   - A route probe through the ld path still answers: `GET /greet/:name`
     200 and `POST /echo` 201 on Windows x64.
+
+## D-M1-145 - Find the linker archives beside the runtime archives
+
+- Date: 2026-12-12.
+- Decision: the PE linker archives (libgcc, libmingwex, libmingw32 and the
+  import libraries) are searched in the runtime directory first, then in
+  `lib/` beside the executable, then under the MinGW root. A shipped
+  install carries them in `lib/` next to the runtime archives, so an
+  own-entry build needs no MinGW root on the machine. Modules that keep
+  `main` still link through GNU ld from the MinGW root.
+- Evidence:
+  - With `R6_MINGW_ROOT` pointing at a nonexistent directory and the seven
+    archives copied into the runtime directory, `examples/hello.orb`
+    builds natively and runs.
+  - The same bogus root over the orbit-lang suite: 126 of 129 programs
+    build and pass. The 3 refusals are CRT-path programs failing on the
+    missing `ld.exe`; none is a PE-link error.
+  - `python tests/reject/run_reject.py` passes 465/465 on Windows x64.
+  - The orbit-lang native gates against this driver: `suite_native`
+    129/129, `suite_std_native` 24/24, `runtime_module_native` 6/6.
