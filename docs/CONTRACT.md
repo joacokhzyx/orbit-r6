@@ -163,7 +163,10 @@ Win64 own-entry modules (D-M1-104) link with R6's own PE linker
 runtime archive and the same code and import archives, applies the four
 relocation types those inputs carry (REL32, ADDR32NB, SECREL, ADDR64),
 collapses COMDAT copies to the first, and emits the import, TLS and
-base-relocation directories itself. The stack reserve stays 16777216.
+base-relocation directories itself. The code and import archives are
+found beside the runtime archives first (the shipped `lib/` layout),
+then beside the executable, then under the MinGW root (D-M1-145). The
+stack reserve stays 16777216.
 Modules that keep `main` still link through GNU ld
 (`ld -m i386pep -Bdynamic`, the module object, `--start-group
 libruntime_net.a [sqlite3.lib] [-lws2_32] -lmingw32 -lgcc -lmingwex

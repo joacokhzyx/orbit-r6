@@ -168,6 +168,26 @@ out:
     fclose(fp);
     return found;
 }
+
+/* Find one linker archive by file name. The shipped layout puts the
+ * archives beside the runtime archives in lib/, so the runtime directory
+ * and the executable's own lib/ come before the MinGW root; the root
+ * stays the fallback for a development tree with no shipped copies. */
+static void pe_find_archive(char *out, size_t cap, const char *file,
+                            const char *const *dirs, size_t ndirs,
+                            const char *fallback) {
+    for (size_t i = 0; i < ndirs; i++) {
+        FILE *probe;
+        if (!dirs[i] || !*dirs[i]) continue;
+        snprintf(out, cap, "%s/%s", dirs[i], file);
+        probe = fopen(out, "rb");
+        if (probe) {
+            fclose(probe);
+            return;
+        }
+    }
+    snprintf(out, cap, "%s/%s", fallback, file);
+}
 #else
 /* The multiarch directory glibc's crt1.o lives in, on the layouts R6 has
  * measured: Debian/Ubuntu, Fedora/RHEL and a plain /usr/lib. */
@@ -499,14 +519,33 @@ int main(int argc, char **argv) {
         char pe_err[512];
         char a_mingw32[1200], a_gcc[1200], a_mingwex[1200];
         char a_msvcrt[1200], a_kernel32[1200], a_advapi32[1200], a_ws2[1200];
+        char exe_path[1024], exe_dir[1024], exe_lib[1200], exe_kit[1200];
+        const char *arch_dirs[5];
+        size_t narch_dirs = 0;
         const char *sysroot = getenv("SystemRoot");
-        snprintf(a_mingw32, sizeof a_mingw32, "%s/libmingw32.a", libdir);
-        snprintf(a_gcc, sizeof a_gcc, "%s/libgcc.a", gcclibdir);
-        snprintf(a_mingwex, sizeof a_mingwex, "%s/libmingwex.a", libdir);
-        snprintf(a_msvcrt, sizeof a_msvcrt, "%s/libmsvcrt.a", libdir);
-        snprintf(a_kernel32, sizeof a_kernel32, "%s/libkernel32.a", libdir);
-        snprintf(a_advapi32, sizeof a_advapi32, "%s/libadvapi32.a", libdir);
-        snprintf(a_ws2, sizeof a_ws2, "%s/libws2_32.a", libdir);
+        exe_dir[0] = '\0';
+        if (GetModuleFileNameA(NULL, exe_path, sizeof exe_path)) {
+            char *slash = strrchr(exe_path, '\\');
+            char *sslash = strrchr(exe_path, '/');
+            if (sslash && (!slash || sslash > slash)) slash = sslash;
+            if (slash) snprintf(exe_dir, sizeof exe_dir, "%.*s", (int)(slash - exe_path), exe_path);
+        }
+        arch_dirs[narch_dirs++] = runtime_dir;
+        if (exe_dir[0]) {
+            snprintf(exe_kit, sizeof exe_kit, "%s/../lib", exe_dir);
+            snprintf(exe_lib, sizeof exe_lib, "%s/lib", exe_dir);
+            arch_dirs[narch_dirs++] = exe_kit;
+            arch_dirs[narch_dirs++] = exe_lib;
+        }
+        arch_dirs[narch_dirs++] = libdir;
+        arch_dirs[narch_dirs++] = gcclibdir;
+        pe_find_archive(a_mingw32, sizeof a_mingw32, "libmingw32.a", arch_dirs, narch_dirs, libdir);
+        pe_find_archive(a_gcc, sizeof a_gcc, "libgcc.a", arch_dirs, narch_dirs, gcclibdir);
+        pe_find_archive(a_mingwex, sizeof a_mingwex, "libmingwex.a", arch_dirs, narch_dirs, libdir);
+        pe_find_archive(a_msvcrt, sizeof a_msvcrt, "libmsvcrt.a", arch_dirs, narch_dirs, libdir);
+        pe_find_archive(a_kernel32, sizeof a_kernel32, "libkernel32.a", arch_dirs, narch_dirs, libdir);
+        pe_find_archive(a_advapi32, sizeof a_advapi32, "libadvapi32.a", arch_dirs, narch_dirs, libdir);
+        pe_find_archive(a_ws2, sizeof a_ws2, "libws2_32.a", arch_dirs, narch_dirs, libdir);
         snprintf(msvcrt_dll, sizeof msvcrt_dll, "%s/System32/msvcrt.dll",
                  sysroot && *sysroot ? sysroot : "C:/Windows");
         t0 = now_ms();
