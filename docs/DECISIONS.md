@@ -6547,3 +6547,27 @@ English. Documents retired on 2026-10-31, such as `M1_REPORT.md` and
     two port modes and two graceful stops for each backend on Windows x64.
   - `python tests/http/run_http_client.py` passes 14 loopback cases across
     C and native on Windows x64.
+
+## D-M1-144 - Link own-entry Win64 modules with an in-tree PE linker
+
+- Date: 2026-12-12.
+- Decision: `src/codegen-x64/pe_link.c` links own-entry modules (D-M1-104)
+  itself. Archives are pulled by symbol, the four relocation types in the
+  measured input set are applied (REL32, ADDR32NB, SECREL, ADDR64), COMDAT
+  copies collapse to the first placed one, and the import, TLS and
+  base-relocation directories are emitted by the linker. Modules that keep
+  `main` still link through GNU ld. `R6_NO_PE_LINK=1` forces the ld path
+  for own-entry modules. Anything outside the measured set fails closed
+  with one LINK diagnostic.
+- Evidence:
+  - Relocation inventory over the runtime archive (objdump -r):
+    REL32 2262, ADDR32NB 903, SECREL 39, ADDR64 23.
+  - `python tests/reject/run_reject.py` passes 465/465 on Windows x64.
+  - `python tests/diff/run_diff.py` passes 100/100 against the GCC oracle
+    on Windows x64.
+  - `python tests/corpus/run_corpus.py --check` holds the ratchet at
+    153/153 programs build, 153/153 match.
+  - The orbit-lang native gates against this driver: `suite_native`
+    129/129, `suite_std_native` 24/24, `runtime_module_native` 6/6.
+  - A route probe through the ld path still answers: `GET /greet/:name`
+    200 and `POST /echo` 201 on Windows x64.

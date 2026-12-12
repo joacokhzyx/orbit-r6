@@ -2,6 +2,7 @@
 #include "../loader/ir.h"
 #include "../codegen-x64/asm_win64.h"
 #include "../codegen-x64/elf64.h"
+#include "../codegen-x64/pe_link.h"
 #include "../codegen-x64/peephole.h"
 #include "../codegen-x64/regalloc.h"
 #include "../codegen-x64/target.h"
@@ -490,6 +491,33 @@ int main(int argc, char **argv) {
     snprintf(crtend, sizeof crtend, "%s/lib/gcc/x86_64-w64-mingw32/%s/crtend.o", root, version);
     snprintf(libdir, sizeof libdir, "%s/lib", root);
     snprintf(gcclibdir, sizeof gcclibdir, "%s/lib/gcc/x86_64-w64-mingw32/%s", root, version);
+    if (own_entry && !getenv("R6_NO_PE_LINK")) {
+        /* The own-entry subset links without GNU ld: pe_link.c writes the
+         * PE itself from the same archives, in the same group order.
+         * R6_NO_PE_LINK keeps the ld path for comparison while it proves
+         * out; a refusal here is an error, never a silent fallback. */
+        char pe_err[512];
+        char a_mingw32[1200], a_gcc[1200], a_mingwex[1200];
+        char a_msvcrt[1200], a_kernel32[1200], a_advapi32[1200], a_ws2[1200];
+        const char *sysroot = getenv("SystemRoot");
+        snprintf(a_mingw32, sizeof a_mingw32, "%s/libmingw32.a", libdir);
+        snprintf(a_gcc, sizeof a_gcc, "%s/libgcc.a", gcclibdir);
+        snprintf(a_mingwex, sizeof a_mingwex, "%s/libmingwex.a", libdir);
+        snprintf(a_msvcrt, sizeof a_msvcrt, "%s/libmsvcrt.a", libdir);
+        snprintf(a_kernel32, sizeof a_kernel32, "%s/libkernel32.a", libdir);
+        snprintf(a_advapi32, sizeof a_advapi32, "%s/libadvapi32.a", libdir);
+        snprintf(a_ws2, sizeof a_ws2, "%s/libws2_32.a", libdir);
+        snprintf(msvcrt_dll, sizeof msvcrt_dll, "%s/System32/msvcrt.dll",
+                 sysroot && *sysroot ? sysroot : "C:/Windows");
+        t0 = now_ms();
+        if (!r6_pe_link(obj_path, runtime_a, uses_db ? sqlite_lib : NULL, uses_net,
+                        a_gcc, a_mingwex, a_mingw32, a_msvcrt, a_kernel32, a_advapi32,
+                        uses_net ? a_ws2 : NULL, msvcrt_dll, output, pe_err, sizeof pe_err)) {
+            fprintf(stderr, "r6: %s:0:0: error[LINK]: %s\n", input, pe_err);
+            goto free_module;
+        }
+        stage_add(T_LD, t0);
+    } else {
     link_argv[link_argc++] = ld_path;
     link_argv[link_argc++] = "-m"; link_argv[link_argc++] = "i386pep";
     link_argv[link_argc++] = "-Bdynamic";
@@ -540,6 +568,7 @@ int main(int argc, char **argv) {
         goto free_module;
     }
     stage_add(T_LD, t0);
+    }
     if (own_entry && (bad = pe_startup_section(output, bad_section, sizeof bad_section)) != NULL) {
         remove(output);
         fprintf(stderr, "r6: %s:0:0: error[LINK]: the runtime needs the MinGW start-up "
