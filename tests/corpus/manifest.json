@@ -1,19 +1,19 @@
 {
   "schema": "r6-ir-corpus/1",
   "emitter": {
-    "path": "C:\\Temp\\orbit-fp-62d2664da5.exe",
-    "sha256": "ff9240f53a0edab72097b5358c7b966848c30e649418c30819148010dc15294e",
-    "bytes": 887296,
+    "path": "C:\\Temp\\orbit-fp-26cfb87400.exe",
+    "sha256": "d7fc62b3fcc5e07e40b9835bce5452e97279c382cb375c90b3289fca6bf33670",
+    "bytes": 901632,
     "version": "orbit 0.1.0-rc.1",
-    "languageCommit": "87edfceda7dc935cb0880f0a96a4da14b98c1a71"
+    "languageCommit": "2f20b0632254195271b315975310c549d1ed902d"
   },
   "counts": {
     "executable": 153,
     "support": 1,
     "total": 154
   },
-  "totalBytes": 7211598,
-  "filesSha256": "3c0227b3395a52f016301d470bf81b623250d2731074fd26d74a1250923bc345",
+  "totalBytes": 7255097,
+  "filesSha256": "dc4dc7b0a39e02fe05077b9968157de63cb7293eeb90570abd7090ea133b7c57",
   "files": [
     {
       "path": "tests/suite/arena_sink_scope.orb",
@@ -40,8 +40,8 @@
       "path": "tests/suite/ast_function_body_is_a_block.orb",
       "kind": "executable",
       "ir": "tests/suite/ast_function_body_is_a_block.ir",
-      "bytes": 1696103,
-      "sha256": "701a0b3a6cf2c0156eb242418fabe1bbcec3e837390254ae657a2c024b92b523"
+      "bytes": 1739602,
+      "sha256": "aceb471e70c926f5e109bce6ce3e0af0cb482a7813dfa7cbb59d18324c9e11bd"
     },
     {
       "path": "tests/suite/bitwise_operators.orb",

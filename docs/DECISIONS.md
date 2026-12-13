@@ -6634,3 +6634,18 @@ English. Documents retired on 2026-10-31, such as `M1_REPORT.md` and
   - `python tests/corpus/run_corpus.py --check` holds 153/153.
   - Local timing of the orbit-lang `divmod_loop` perf kernel (directional
     only): native minimum run 0.684s before, 0.575s after.
+
+## D-M1-148 - Parse source route budgets in the IR loader
+
+- Date: 2026-12-13.
+- Decision: function objects may carry `routeHasBudget` with
+  `routeBudgetTimeUs`, `routeBudgetMemBytes` and `routeBudgetDbOps`.
+  The keys are optional and emitted only by a route that declares a
+  budget; when the flag is present it must be true with all three
+  values in range (time/mem > 0, db >= 0). The loader stores them on
+  `R6Route`; codegen does not enforce them yet, and the C backend in
+  orbit-lang remains the enforcement path being built.
+- Evidence:
+  - `python tests/reject/run_reject.py` passes 465/465 on Windows x64.
+  - `python tests/diff/run_diff.py` passes 102/102.
+  - `python tests/corpus/run_corpus.py --check` holds 153/153.
