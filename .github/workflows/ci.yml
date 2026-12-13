@@ -104,6 +104,7 @@ jobs:
         run: |
           python tests/reject/make_cases.py --check
           python tests/reject/run_reject.py
+          python tests/peephole/run_mnemonic_audit.py
           python tests/runtime-module/make_probe.py --check
           python tests/runtime-module/run_runtime_module.py
       - name: Differential, corpus and self-host gates
