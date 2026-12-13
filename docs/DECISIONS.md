@@ -6669,3 +6669,22 @@ English. Documents retired on 2026-10-31, such as `M1_REPORT.md` and
     additionally refuses to link `orbit_ui_caps`, which lives only in
     the ORBIT_WITH_EXEC variant.
   - `python scripts/mklib_runtime.py --cc gcc` builds 28 members.
+
+## D-M1-149 - Audit emitted mnemonics against peephole classification
+
+- Date: 2026-12-13.
+- Decision: `tests/peephole/run_mnemonic_audit.py` extracts every
+  mnemonic `win64.c` can emit as text (literal tab-lines plus
+  variable-driven `%s` sites resolved through their assignments) and
+  fails when one is unclassified in `analyze_line` (MOVES/READS2,
+  span_eq checks, or the j*/set* prefix rules) -- the D-M1-147 class
+  becomes a failing stage in `scripts/ci.ps1` and the Linux CI job
+  instead of a silent ALL_REGS degradation. Classified-but-never-
+  emitted entries are reported, not failed.
+- Evidence:
+  - `python tests/peephole/run_mnemonic_audit.py`: 44 emitted,
+    44 classified, 0 unclassified on this tree.
+  - `--self-test`: 3/3 (synthetic emission/classification sets,
+    including one deliberately unclassified mnemonic).
+  - Negative control: on a copy with shrq/shlq removed from READS2
+    the audit fails with exactly those two listed.
