@@ -6616,3 +6616,21 @@ English. Documents retired on 2026-10-31, such as `M1_REPORT.md` and
     `python tests/corpus/run_corpus.py --check` holds 153/153.
   - The orbit-lang native gates against this driver: `suite_native`
     129/129, `suite_std_native` 24/24, `runtime_module_native` 6/6.
+
+## D-M1-147 - Recognize shrq/shlq in the final peephole liveness
+
+- Date: 2026-12-12.
+- Decision: `analyze_line` lists `shrq` and `shlq` as known mnemonics.
+  They were missing, so every `shrq` line read as use=ALL_REGS and the
+  liveness fixpoint kept every register live in functions that divide by
+  a constant. That disabled the dead-definition removal the pass already
+  had: divisor materializations the magic path never reads (the 97 and
+  13 in a divmod loop) now die, and the loop bound folds into its
+  compare.
+- Evidence:
+  - `python tests/reject/run_reject.py` passes 465/465 on Windows x64.
+  - `python tests/diff/run_diff.py` passes 102/102, including new
+    fixtures `102-divmod-loop-const` and `103-divmod-loop-var`.
+  - `python tests/corpus/run_corpus.py --check` holds 153/153.
+  - Local timing of the orbit-lang `divmod_loop` perf kernel (directional
+    only): native minimum run 0.684s before, 0.575s after.
