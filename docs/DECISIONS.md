@@ -6649,3 +6649,23 @@ English. Documents retired on 2026-10-31, such as `M1_REPORT.md` and
   - `python tests/reject/run_reject.py` passes 465/465 on Windows x64.
   - `python tests/diff/run_diff.py` passes 102/102.
   - `python tests/corpus/run_corpus.py --check` holds 153/153.
+
+## D-F0-25 - Pin source route budgets and the current emitter
+
+- Date: 2026-12-13.
+- Decision: move the pin to orbit-lang `2f20b0632254195271b315975310c549d1ed902d`.
+  It supplies source-declared route budgets (parsed and checked in the
+  language; the loader fields of D-M1-148 consume them) and the current
+  emitter, runtime and C backend blobs recorded in `docs/PIN.md`.
+- Evidence:
+  - `python scripts/measure.py emit-ir` emits 154 documents and
+    7255097 bytes; `filesSha256 dc4dc7b0a39e02fe05077b9968157de63cb7293eeb90570abd7090ea133b7c57`.
+    One suite source changed since D-F0-24, so the manifest and baseline
+    moved in this act; counts are unchanged (153 build, 153 match).
+  - `python tests/compiler-ir/run_census.py --write-baseline` with the
+    exec-enabled runtime emits 29 modules and 127558480 IR bytes. R6
+    builds two entry points and rejects 27 libraries without a main,
+    as at D-F0-24; against the plain net archive the compiler module
+    additionally refuses to link `orbit_ui_caps`, which lives only in
+    the ORBIT_WITH_EXEC variant.
+  - `python scripts/mklib_runtime.py --cc gcc` builds 28 members.
