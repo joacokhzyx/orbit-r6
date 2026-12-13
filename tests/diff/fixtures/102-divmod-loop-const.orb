@@ -1,0 +1,13 @@
+// A loop whose body divides and mods by two constants (D-M1-147): the
+// divisor materializations those divisions do not read must not change
+// the result, and the loop bound folded into the compare must stay exact.
+fn main() -> int {
+    var acc: int = 0
+    var i: int = 0
+    while i < 2000 {
+        acc = acc + (i % 97) * (i % 13)
+        i = i + 1
+    }
+    print("acc=${acc}")
+    return 42
+}

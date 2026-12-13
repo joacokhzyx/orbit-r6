@@ -1,0 +1,17 @@
+// Control for 102: the divisor is a variable the loop mutates, and a
+// constant division after the loop must still see its immediate. Neither
+// may be disturbed by dead-constant elimination (D-M1-147).
+fn main() -> int {
+    var acc: int = 0
+    var i: int = 0
+    var d: int = 97
+    while i < 2000 {
+        acc = acc + i % d
+        i = i + 1
+        d = d + 1
+        if d > 99 { d = 97 }
+    }
+    print("acc=${acc}")
+    print("tail=${2000 % 13}")
+    return 42
+}
