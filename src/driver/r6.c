@@ -511,11 +511,12 @@ int main(int argc, char **argv) {
     snprintf(crtend, sizeof crtend, "%s/lib/gcc/x86_64-w64-mingw32/%s/crtend.o", root, version);
     snprintf(libdir, sizeof libdir, "%s/lib", root);
     snprintf(gcclibdir, sizeof gcclibdir, "%s/lib/gcc/x86_64-w64-mingw32/%s", root, version);
-    if (own_entry && !getenv("R6_NO_PE_LINK")) {
-        /* The own-entry subset links without GNU ld: pe_link.c writes the
-         * PE itself from the same archives, in the same group order.
-         * R6_NO_PE_LINK keeps the ld path for comparison while it proves
-         * out; a refusal here is an error, never a silent fallback. */
+    if (!getenv("R6_NO_PE_LINK")) {
+        /* Win64 modules link without GNU ld: pe_link.c writes the PE
+         * itself from the same archives, in the same group order; CRT
+         * modules additionally link crt2.o/crtbegin.o/crtend.o through
+         * it. R6_NO_PE_LINK keeps the ld path for comparison; a refusal
+         * here is an error, never a silent fallback. */
         char pe_err[512];
         char a_mingw32[1200], a_gcc[1200], a_mingwex[1200];
         char a_msvcrt[1200], a_kernel32[1200], a_advapi32[1200], a_ws2[1200];
@@ -551,7 +552,11 @@ int main(int argc, char **argv) {
         t0 = now_ms();
         if (!r6_pe_link(obj_path, runtime_a, uses_db ? sqlite_lib : NULL, uses_net,
                         a_gcc, a_mingwex, a_mingw32, a_msvcrt, a_kernel32, a_advapi32,
-                        uses_net ? a_ws2 : NULL, msvcrt_dll, output, pe_err, sizeof pe_err)) {
+                        uses_net ? a_ws2 : NULL, msvcrt_dll,
+                        own_entry ? NULL : crt2, own_entry ? NULL : crtbegin,
+                        own_entry ? NULL : crtend,
+                        own_entry ? "orbit_start" : "mainCRTStartup",
+                        output, pe_err, sizeof pe_err)) {
             fprintf(stderr, "r6: %s:0:0: error[LINK]: %s\n", input, pe_err);
             goto free_module;
         }

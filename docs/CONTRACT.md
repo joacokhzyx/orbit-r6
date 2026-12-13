@@ -158,20 +158,23 @@ integer return is in `RAX` and a float in `XMM0`. `orbit_print` is
 
 ### Link inputs
 
-Win64 own-entry modules (D-M1-104) link with R6's own PE linker
-(`src/codegen-x64/pe_link.c`), not GNU ld. It reads the module object, the
-runtime archive and the same code and import archives, applies the four
-relocation types those inputs carry (REL32, ADDR32NB, SECREL, ADDR64),
-collapses COMDAT copies to the first, and emits the import, TLS and
-base-relocation directories itself. The code and import archives are
-found beside the runtime archives first (the shipped `lib/` layout),
-then beside the executable, then under the MinGW root (D-M1-145). The
-stack reserve stays 16777216.
-Modules that keep `main` still link through GNU ld
-(`ld -m i386pep -Bdynamic`, the module object, `--start-group
-libruntime_net.a [sqlite3.lib] [-lws2_32] -lmingw32 -lgcc -lmingwex
--lmsvcrt -lkernel32 -ladvapi32 --end-group`, `crt2.o`/`crtbegin.o`/
-`crtend.o`). `R6_NO_PE_LINK=1` forces the ld path for own-entry modules.
+Win64 modules link with R6's own PE linker
+(`src/codegen-x64/pe_link.c`), not GNU ld (D-M1-144, D-M1-146). It reads
+the module object, the runtime archive and the same code and import
+archives, applies the four relocation types those inputs carry (REL32,
+ADDR32NB, SECREL, ADDR64), collapses COMDAT copies to the first, and
+emits the import, TLS and base-relocation directories itself. The code
+and import archives are found beside the runtime archives first (the
+shipped `lib/` layout), then beside the executable, then under the
+MinGW root (D-M1-145). The stack reserve stays 16777216.
+Modules that keep `main` link the MinGW start-up objects
+(`crt2.o`/`crtbegin.o`/`crtend.o`) through the same linker with entry
+`mainCRTStartup`; the `__CTOR_LIST__`/`__DTOR_LIST__` arrays are
+synthesized from the `.CRT$X*` sections and the pseudo-reloc list is
+empty. `R6_NO_PE_LINK=1` forces the ld path (`ld -m i386pep -Bdynamic`,
+the module object, `--start-group libruntime_net.a [sqlite3.lib]
+[-lws2_32] -lmingw32 -lgcc -lmingwex -lmsvcrt -lkernel32 -ladvapi32
+--end-group`, `crt2.o`/`crtbegin.o`/`crtend.o`).
 It does not
 include `user32`, `shell32` or `pthread`: no runtime member or pinned `extern fn`
 references one of their symbols, and each library costs about 1 ms per link
@@ -284,7 +287,9 @@ table keeps declaration order. The pinned runtime starts the concurrent
 server and supplies the request arena and request pointer to each handler.
 A route-only module provides its own entry point through that server. The
 table and request ABI are described in the pin's `runtime/http_native.h`.
-Services that require the database runtime or migrations are refused.
+Services that require the database runtime or migrations link the
+database archive and run their migrations at start-up like any other
+module (D-M1-146).
 
 ## Measured subset
 

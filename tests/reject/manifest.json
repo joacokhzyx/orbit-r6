@@ -456,13 +456,6 @@
       "note": "a route path cannot contain a NUL byte"
     },
     {
-      "file": "cases/x-route-database.json",
-      "exit": 1,
-      "code": "CGEN",
-      "rule": "R6 subset",
-      "note": "the native startup refuses database services"
-    },
-    {
       "file": "cases/x-duplicate-key.json",
       "exit": 1,
       "code": "E_DUPLICATE",
@@ -2662,6 +2655,11 @@
       "file": "cases/ok-route-port.json",
       "rule": "V-21",
       "note": "a service can link without main and carry an explicit port (build only)"
+    },
+    {
+      "file": "cases/ok-route-database.json",
+      "rule": "D-M1-146",
+      "note": "a route service with a migration links the DB archive and builds (build only: the run needs sqlite3.dll on PATH)"
     },
     {
       "file": "cases/ok-word-arith-print.json",

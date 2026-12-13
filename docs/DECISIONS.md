@@ -6591,3 +6591,28 @@ English. Documents retired on 2026-10-31, such as `M1_REPORT.md` and
   - `python tests/reject/run_reject.py` passes 465/465 on Windows x64.
   - The orbit-lang native gates against this driver: `suite_native`
     129/129, `suite_std_native` 24/24, `runtime_module_native` 6/6.
+
+## D-M1-146 - Link CRT modules with the PE linker; admit database services
+
+- Date: 2026-12-12.
+- Decision: the PE linker also links modules that keep `main`
+  (D-M1-144 extended). `crt2.o`/`crtbegin.o`/`crtend.o` go through it as
+  ordinary inputs, the entry symbol is `mainCRTStartup`, and the
+  `__CTOR_LIST__`/`__DTOR_LIST__` arrays are synthesized in the ld script
+  layout. `_tls_index`, `_tls_start` and `_tls_end` resolve to the
+  linker-synthesized TLS locations, never to a member's own storage.
+  Route services that require the database runtime or migrations are no
+  longer refused; they link the database archive like any other module.
+  `R6_NO_PE_LINK=1` still forces the ld path for every module.
+- Evidence:
+  - A route probe (`GET /greet/:name`, `POST /echo`) built through the PE
+    CRT path answers 200 and 201; the same probe through ld answers the
+    same.
+  - `examples/blog_api.orb` builds natively and answers `/health` 200,
+    create 201 and search 200 against its SQLite tables.
+  - `python tests/reject/run_reject.py` passes 465/465 on Windows x64,
+    with `ok-route-database` replacing `x-route-database`.
+  - `python tests/diff/run_diff.py` passes 100/100 and
+    `python tests/corpus/run_corpus.py --check` holds 153/153.
+  - The orbit-lang native gates against this driver: `suite_native`
+    129/129, `suite_std_native` 24/24, `runtime_module_native` 6/6.

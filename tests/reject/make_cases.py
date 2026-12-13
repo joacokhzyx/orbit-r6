@@ -432,10 +432,9 @@ def build_reject():
     add("x-route-nul", jd(DOC([FN("route_one", [], [], rtype="OrbitResponse*",
         route={"method": "GET", "path": "/a\0b"})])),
         "V-16", "E_SCHEMA", "a route path cannot contain a NUL byte")
-    database_service = DOC([FN("route_one", [], [], rtype="OrbitResponse*", route=duplicate_route)])
-    database_service["module"]["migrations"] = ["CREATE TABLE test (id INTEGER)"]
-    add("x-route-database", jd(database_service), "R6 subset", "CGEN",
-        "the native startup refuses database services")
+    # D-M1-146: a route service with migrations links the DB archive and
+    # builds (ok-route-database in the accept set), so this section has no
+    # database-service refusal left.
     add("x-duplicate-key",
         jd(DOC()).replace(b'{"irVersion":"1",', b'{"irVersion":"1","irVersion":"1",', 1),
         "R6 strictness", "E_DUPLICATE", "duplicate object keys are rejected")
@@ -2423,6 +2422,11 @@ def build_accept_files():
                            route={"method": "GET", "path": "/"})])
     port_service["module"]["routePort"] = 8080
     files.append(("ok-route-port", jd(port_service)))
+    # D-M1-146: a route service with a migration is inside the subset.
+    db_service = DOC([FN("route_one", [], [], rtype="OrbitResponse*",
+                         route={"method": "GET", "path": "/"})])
+    db_service["module"]["migrations"] = ["CREATE TABLE test (id INTEGER)"]
+    files.append(("ok-route-database", jd(db_service)))
     files.append(("ok-word-arith-print",
                   jd(DOC([FN("id", [I("arg", 0, Int(0)), I("ret", -1, Reg(0))], ["void*"],
                              rtype="void*", params=["x"], ptypes=["void*"]),
@@ -3036,6 +3040,8 @@ def build_manifest(reject, accept_files):
              "note": "a module with one migration and no orbit_db_* extern links the DB archive and builds (build only: the run needs sqlite3.dll on PATH)"},
             {"file": "cases/ok-route-port.json", "rule": "V-21",
              "note": "a service can link without main and carry an explicit port (build only)"},
+            {"file": "cases/ok-route-database.json", "rule": "D-M1-146",
+             "note": "a route service with a migration links the DB archive and builds (build only: the run needs sqlite3.dll on PATH)"},
             {"file": "cases/ok-word-arith-print.json", "run_exit": 7,
              "run_stdout": "2147483648\r\n", "rule": "D-M1-91",
              "note": "add, sub and mul over void* words and an int destination are the same 64-bit word, and print writes the whole word"},

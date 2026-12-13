@@ -5314,8 +5314,6 @@ static bool codegen_module(TextBuf *out, R6Module *module, R6Diagnostic *diag) {
     canonicalize_union_types(module);
     canonicalize_result_types(module);
     if (module->route_count) {
-        if (module->migration_count || module_uses_db(module))
-            return fail(diag, NULL, "CGEN", "database services are outside the native subset");
         if (!normalize_service_types(module))
             return fail(diag, NULL, "CGEN", "out of memory preparing service types");
     }
