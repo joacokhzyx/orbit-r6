@@ -151,6 +151,8 @@ typedef struct {
     size_t n;
 } PSpan;
 
+static bool is_compare_mnemonic(PSpan mn);
+
 static const char *const G64[16] = {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
                                     "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15"};
 static const char *const G32[16] = {"eax", "ecx",  "edx",  "ebx",  "esp",  "ebp",  "esi",  "edi",
@@ -310,8 +312,9 @@ static const char *const MOVES[] = {"movq", "movl", "movslq", "movzbl", "movabsq
 static const char *const READS2[] = {"cmpq", "cmpl", "cmpb", "testq", "testl", "testb", "ucomisd",
                                      "addq", "addl", "subq", "subl", "imulq", "imull", "andq",
                                      "andl", "orq", "orl", "orb", "andb", "xorq", "xorl", "sarl",
-                                     "sarq", "shrl", "shll", "addsd", "subsd", "mulsd", "divsd",
-                                     "cvtsi2sdq", "xorpd", "negl", "negq", "notl", "notq", NULL};
+                                     "sarq", "shrl", "shrq", "shll", "shlq", "addsd", "subsd",
+                                     "mulsd", "divsd", "cvtsi2sdq", "xorpd", "negl", "negq",
+                                     "notl", "notq", NULL};
 
 static void analyze_line(const char *line, size_t len, PInfo *pi) {
     PSpan mn, a, b;
