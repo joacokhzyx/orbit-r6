@@ -275,6 +275,7 @@ enum {
     GRP_BSS,
     GRP_TLS,
     GRP_TLSZ,
+    GRP_CTOR,
     GRP_COUNT
 };
 
@@ -287,6 +288,8 @@ typedef struct {
     uint32_t nreloc;
     const uint8_t *relocs;
     int group;       /* GRP_* or -1 to skip; -2 rejected later */
+    int ctor_kind;   /* GRP_CTOR ordering: 0 ctors list, 1 dtors list,
+                        2..7 the .CRT$XC/XI/XL/XP/XT/XD groups, ld-script order */
     uint64_t group_off;
     uint32_t align;
 } CoffSection;
@@ -510,7 +513,12 @@ typedef enum {
     GS_IMPORT_IAT,
     GS_IMPORT_THUNK,
     GS_TLS_INDEX,
-    GS_IMAGEBASE
+    GS_IMAGEBASE,
+    GS_CTOR_LIST,
+    GS_DTOR_LIST,
+    GS_PSEUDO_LIST,
+    GS_TLS_START,
+    GS_TLS_END
 } GKind;
 
 typedef struct {
@@ -584,7 +592,19 @@ typedef struct {
     uint8_t *export_buf;
     uint64_t tls_dir_off;
     int tls_needed;
+    int tls_dir_emitted;
+    uint64_t tls_callbacks_off;
+    int have_tls_callbacks;
     uint64_t entry_rva;
+    const char *entry_symbol;
+    int crt_mode;
+    CoffSection **ctor_secs;
+    CoffObj **ctor_objs;
+    size_t nctor;
+    size_t ctor_cap;
+    uint64_t ctor_list_off;
+    uint64_t dtor_list_off;
+    uint64_t pseudo_list_off;
     Buf groups[GRP_COUNT];
     uint64_t group_rva[GRP_COUNT];
     uint64_t tls_zero;
@@ -705,6 +725,25 @@ static CoffObj *member_obj(Linker *lx, Provider *pr, size_t mi) {
     return o;
 }
 
+/* Import-object members (the sqlite3.lib form): a 20-byte header
+ * (Sig1 0, Sig2 0xFFFF, machine, type-info) then symbol and module
+ * strings. They carry no sections; the linker turns them into imports. */
+static int member_is_import_object(const uint8_t *data, size_t len) {
+    return len >= 20 && rd16(data) == 0 && rd16(data + 2) == 0xFFFF;
+}
+
+static const char *import_object_strings(const uint8_t *data, size_t len,
+                                         const char **dll_out) {
+    if (len < 21) return NULL;
+    const char *sym = (const char *)data + 20;
+    size_t max = len - 20;
+    size_t n = 0;
+    while (n < max && sym[n]) n++;
+    if (n == max || n + 1 >= max) return NULL;
+    *dll_out = sym + n + 1;
+    return sym;
+}
+
 static const char *stub_impname(const CoffObj *o) {
     for (size_t s = 0; s < o->nsec; s++)
         if (strcmp(o->secs[s].name, ".idata$6") == 0 && o->secs[s].raw && o->secs[s].rawsize > 2)
@@ -735,6 +774,25 @@ static int build_symbol_index(Linker *lx) {
             continue;
         }
         for (size_t mi = 0; mi < pr->nmembers; mi++) {
+            if (member_is_import_object(pr->arch.members[mi].data,
+                                        pr->arch.members[mi].size)) {
+                const char *dll = NULL;
+                const char *sym = import_object_strings(pr->arch.members[mi].data,
+                                                        pr->arch.members[mi].size, &dll);
+                if (sym) {
+                    int64_t enc = ((int64_t)pi << 20) | (int64_t)mi;
+                    strmap_put(&lx->code_index, sym, enc, 0);
+                    if (strncmp(sym, "__imp_", 6) == 0) {
+                        strmap_put(&lx->code_index, sym + 6, enc, 0);
+                    } else {
+                        char buf[256];
+                        snprintf(buf, sizeof buf, "__imp_%s", sym);
+                        char *dup = xstrdup(buf);
+                        if (dup) strmap_put(&lx->code_index, dup, enc, 0);
+                    }
+                }
+                continue;
+            }
             CoffObj *o = member_obj(lx, pr, mi);
             if (!o) return 0;
             for (size_t si = 0; si < o->nsyms; si++) {
@@ -748,6 +806,8 @@ static int build_symbol_index(Linker *lx) {
     return 1;
 }
 
+static int special_symbol(const char *name, GKind *kind);
+
 /* Register one included object's defined and undefined externals. */
 static int register_object(Linker *lx, CoffObj *o) {
     for (size_t si = 0; si < o->nsyms; si++) {
@@ -756,6 +816,18 @@ static int register_object(Linker *lx, CoffObj *o) {
         int gi = gsym_get_or_create(lx, sym->name, NULL);
         if (gi < 0) return link_fail(lx, "out of memory");
         GSym *g = &lx->gsyms[gi];
+        {
+            /* Linker-synthesized symbols win over object definitions: the
+             * loader writes the TLS index into our slot, so a second
+             * _tls_index storage in some member must stay unreferenced. */
+            GKind sk;
+            if (special_symbol(sym->name, &sk) &&
+                (sk == GS_CTOR_LIST || sk == GS_DTOR_LIST ||
+                 sk == GS_PSEUDO_LIST || sk == GS_TLS_START || sk == GS_TLS_END)) {
+                g->kind = sk;
+                continue;
+            }
+        }
         if (sym->section > 0) {
             if (g->kind == GS_DEFINED && g->obj != o) {
                 /* COMDAT definitions (the .refptr.* sections mingw emits
@@ -815,6 +887,30 @@ static int special_symbol(const char *name, GKind *kind) {
         *kind = GS_IMAGEBASE;
         return 1;
     }
+    if (strcmp(name, "__CTOR_LIST__") == 0 || strcmp(name, "___CTOR_LIST__") == 0) {
+        *kind = GS_CTOR_LIST;
+        return 1;
+    }
+    if (strcmp(name, "__DTOR_LIST__") == 0 || strcmp(name, "___DTOR_LIST__") == 0) {
+        *kind = GS_DTOR_LIST;
+        return 1;
+    }
+    if (strcmp(name, "__RUNTIME_PSEUDO_RELOC_LIST__") == 0 ||
+        strcmp(name, "___RUNTIME_PSEUDO_RELOC_LIST__") == 0 ||
+        strcmp(name, "__RUNTIME_PSEUDO_RELOC_LIST_END__") == 0 ||
+        strcmp(name, "___RUNTIME_PSEUDO_RELOC_LIST_END__") == 0 ||
+        strcmp(name, "__rt_psrelocs_start") == 0 || strcmp(name, "__rt_psrelocs_end") == 0) {
+        *kind = GS_PSEUDO_LIST;
+        return 1;
+    }
+    if (strcmp(name, "_tls_start") == 0 || strcmp(name, "__tls_start__") == 0) {
+        *kind = GS_TLS_START;
+        return 1;
+    }
+    if (strcmp(name, "_tls_end") == 0 || strcmp(name, "__tls_end__") == 0) {
+        *kind = GS_TLS_END;
+        return 1;
+    }
     return 0;
 }
 
@@ -837,6 +933,25 @@ static int resolve_pass(Linker *lx) {
             size_t pi2 = (size_t)(enc >> 20), mi2 = (size_t)(enc & 0xFFFFF);
             Provider *pr = &lx->provs[pi2];
             ProvMember *pm = &pr->members[mi2];
+            if (member_is_import_object(pr->arch.members[mi2].data,
+                                        pr->arch.members[mi2].size)) {
+                const char *dllname = NULL;
+                const char *sym = import_object_strings(pr->arch.members[mi2].data,
+                                                        pr->arch.members[mi2].size, &dllname);
+                if (!sym || !dllname) {
+                    link_failf(lx, "malformed import object for %s", name);
+                    return -1;
+                }
+                const char *impname = strncmp(name, "__imp_", 6) == 0 ? name + 6 : name;
+                int dll = dll_add(lx, dllname);
+                int rec = dll >= 0 ? import_rec_new(lx, impname, dll) : -1;
+                if (rec < 0) return -1;
+                lx->gsyms[i].kind = strncmp(name, "__imp_", 6) == 0 ? GS_IMPORT_IAT : GS_IMPORT_THUNK;
+                lx->gsyms[i].import_idx = rec;
+                lx->imports[rec].used = 1;
+                resolved++;
+                continue;
+            }
             CoffObj *mo = member_obj(lx, pr, mi2);
             if (!mo) return -1;
             if (pr->kind == PROV_IMPORT && pm->is_stub) {
@@ -890,6 +1005,24 @@ static const char *const startup_sections[] = {
  * skip the section, or -2 after recording the refusal. */
 static int classify_section(Linker *lx, CoffSection *cs) {
     const char *name = cs->name;
+    cs->ctor_kind = -1;
+    if ((strcmp(name, ".ctors") == 0 || starts_with(name, ".ctors."))) {
+        cs->ctor_kind = 0;
+        return GRP_CTOR;
+    }
+    if ((strcmp(name, ".dtors") == 0 || starts_with(name, ".dtors."))) {
+        cs->ctor_kind = 1;
+        return GRP_CTOR;
+    }
+    if (starts_with(name, ".CRT$X")) {
+        char g = name[6];
+        int kind = g == 'C' ? 2 : g == 'I' ? 3 : g == 'L' ? 4 :
+                   g == 'P' ? 5 : g == 'T' ? 6 : g == 'D' ? 7 : -1;
+        if (kind >= 0) {
+            cs->ctor_kind = kind;
+            return GRP_CTOR;
+        }
+    }
     for (int i = 0; startup_sections[i]; i++) {
         size_t n = strlen(startup_sections[i]);
         if (strncmp(name, startup_sections[i], n) == 0 &&
@@ -899,7 +1032,7 @@ static int classify_section(Linker *lx, CoffSection *cs) {
         }
     }
     if (starts_with(name, ".CRT")) {
-        link_failf(lx, "section %s needs the MinGW start-up", name);
+        link_failf(lx, "unsupported start-up section %s", name);
         return -2;
     }
     if (starts_with(name, ".debug") || starts_with(name, ".zdebug") ||
@@ -912,7 +1045,7 @@ static int classify_section(Linker *lx, CoffSection *cs) {
     if (starts_with(name, ".xdata")) return GRP_XDATA;
     if (starts_with(name, ".data")) return GRP_DATA;
     if (starts_with(name, ".bss")) return GRP_BSS;
-    if (starts_with(name, ".tls$"))
+    if (strcmp(name, ".tls") == 0 || starts_with(name, ".tls$"))
         return (cs->chars & 0x80u) ? GRP_TLSZ : GRP_TLS; /* CNT_UNINITIALIZED_DATA */
     if (starts_with(name, ".idata")) {
         link_failf(lx, "section %s belongs to an import library", name);
@@ -939,9 +1072,29 @@ static int comdat_already_seen(Linker *lx, const char *name) {
 }
 
 static int place_section(Linker *lx, CoffObj *obj, CoffSection *cs) {
-    if ((cs->chars & 0x1000u) && comdat_already_seen(lx, cs->name)) {
-        cs->group = -1; /* discarded COMDAT copy; the first one is placed */
-        return 1;
+    if (cs->chars & 0x1000u) {
+        /* COMDAT identity is the signature, not the section name alone:
+         * every TU has a ".tls$" section with different variables, and
+         * only the first defined global in the section distinguishes
+         * them. Deduping by name alone threw arena_alloc's TLS variables
+         * out of the template (measured: worker alloc reads perf's
+         * variable at offset 0 and crashes). */
+        size_t seci = (size_t)(cs - obj->secs);
+        const char *sig = "";
+        for (size_t i = 0; i < obj->nsyms; i++) {
+            CoffSymbol *sym = &obj->syms[i];
+            if (!sym->is_aux && sym->section == (int16_t)(seci + 1) &&
+                sym->section > 0 && strcmp(sym->name, cs->name) != 0) {
+                sig = sym->name;
+                break;
+            }
+        }
+        char key[192];
+        snprintf(key, sizeof key, "%s|%s", cs->name, sig);
+        if (comdat_already_seen(lx, key)) {
+            cs->group = -1; /* discarded COMDAT copy; the first one is placed */
+            return 1;
+        }
     }
     int g = classify_section(lx, cs);
     if (g == -2) return 0;
@@ -949,6 +1102,22 @@ static int place_section(Linker *lx, CoffObj *obj, CoffSection *cs) {
     if (g < 0) return 1;
     uint32_t eff = cs->rawsize > cs->vsize ? cs->rawsize : cs->vsize;
     size_t align = cs->align ? cs->align : 1;
+    if (g == GRP_CTOR) {
+        /* Placed later, sorted by name into the synthesized lists. */
+        if (lx->nctor == lx->ctor_cap) {
+            size_t cap = lx->ctor_cap ? lx->ctor_cap * 2 : 16;
+            CoffSection **sp = (CoffSection **)realloc(lx->ctor_secs, cap * sizeof(CoffSection *));
+            CoffObj **op = (CoffObj **)realloc(lx->ctor_objs, cap * sizeof(CoffObj *));
+            if (!sp || !op) return link_fail(lx, "out of memory");
+            lx->ctor_secs = sp;
+            lx->ctor_objs = op;
+            lx->ctor_cap = cap;
+        }
+        lx->ctor_secs[lx->nctor] = cs;
+        lx->ctor_objs[lx->nctor] = obj;
+        lx->nctor++;
+        return 1;
+    }
     if (g == GRP_BSS || g == GRP_TLSZ) {
         size_t off = (size_t)align_up(lx->groups[g].len, align);
         cs->group_off = off;
@@ -978,6 +1147,74 @@ static int collect_included(Linker *lx) {
     return 1;
 }
 
+static int place_ctor_kind(Linker *lx, int kind) {
+    Buf *rd = &lx->groups[GRP_RDATA];
+    for (size_t i = 0; i < lx->nctor; i++) {
+        CoffSection *cs = lx->ctor_secs[i];
+        if (cs->ctor_kind != kind) continue;
+        uint32_t eff = cs->rawsize > cs->vsize ? cs->rawsize : cs->vsize;
+        size_t o2;
+        if (!buf_align(rd, 8, &o2)) return link_fail(lx, "out of memory");
+        cs->group_off = o2;
+        if (!lx->have_tls_callbacks && starts_with(cs->name, ".CRT$XLC")) {
+            lx->tls_callbacks_off = o2;
+            lx->have_tls_callbacks = 1;
+        }
+        size_t have = cs->rawsize < eff ? cs->rawsize : eff;
+        if (have && cs->raw) {
+            if (!buf_put(rd, cs->raw, have)) return link_fail(lx, "out of memory");
+        } else if (have) {
+            return link_failf(lx, "ctor section %s has no contents", cs->name);
+        }
+        if (eff > have && !buf_zeros(rd, eff - have)) return link_fail(lx, "out of memory");
+    }
+    return 1;
+}
+
+/* Synthesize the __CTOR_LIST__/__DTOR_LIST__ arrays into .rdata with the
+ * ld script layout: -1, the sorted .ctors.* sections, 0, then -1, the
+ * sorted .dtors.* sections, 0, then the .CRT$XC/XI/XL/XP/XT/XD groups in
+ * that order, each name-sorted. Plus one zero qword for the empty
+ * pseudo-reloc list. Their relocations apply with the rest. */
+static int emit_ctor_lists(Linker *lx) {
+    if (!lx->crt_mode && lx->nctor == 0) return 1;
+    for (size_t i = 1; i < lx->nctor; i++) {
+        CoffSection *cs = lx->ctor_secs[i];
+        CoffObj *ob = lx->ctor_objs[i];
+        size_t j = i;
+        while (j > 0 && (lx->ctor_secs[j - 1]->ctor_kind > cs->ctor_kind ||
+                         (lx->ctor_secs[j - 1]->ctor_kind == cs->ctor_kind &&
+                          strcmp(lx->ctor_secs[j - 1]->name, cs->name) > 0))) {
+            lx->ctor_secs[j] = lx->ctor_secs[j - 1];
+            lx->ctor_objs[j] = lx->ctor_objs[j - 1];
+            j--;
+        }
+        lx->ctor_secs[j] = cs;
+        lx->ctor_objs[j] = ob;
+    }
+    Buf *rd = &lx->groups[GRP_RDATA];
+    uint8_t neg1[8];
+    uint8_t zero[8] = {0};
+    size_t off;
+    memset(neg1, 0xFF, sizeof neg1);
+    if (!buf_align(rd, 8, &off)) return link_fail(lx, "out of memory");
+    lx->ctor_list_off = off;
+    if (!buf_put(rd, neg1, 8)) return link_fail(lx, "out of memory");
+    if (!place_ctor_kind(lx, 0)) return 0;
+    if (!buf_put(rd, zero, 8)) return link_fail(lx, "out of memory");
+    if (!buf_align(rd, 8, &off)) return link_fail(lx, "out of memory");
+    lx->dtor_list_off = off;
+    if (!buf_put(rd, neg1, 8)) return link_fail(lx, "out of memory");
+    if (!place_ctor_kind(lx, 1)) return 0;
+    if (!buf_put(rd, zero, 8)) return link_fail(lx, "out of memory");
+    for (int kind = 2; kind <= 7; kind++)
+        if (!place_ctor_kind(lx, kind)) return 0;
+    if (!buf_align(rd, 8, &off)) return link_fail(lx, "out of memory");
+    lx->pseudo_list_off = off;
+    if (!buf_put(rd, zero, 8)) return link_fail(lx, "out of memory");
+    return 1;
+}
+
 static int merge_sections(Linker *lx) {
     /* _tls_index lives in .data even when no template section was pulled:
      * the loader only writes it when a TLS directory exists, and the
@@ -997,6 +1234,7 @@ static int merge_sections(Linker *lx) {
         for (size_t si = 0; si < o->nsec; si++)
             if (!place_section(lx, o, &o->secs[si])) return 0;
     }
+    if (!emit_ctor_lists(lx)) return 0;
     /* Common symbols allocate at the end of .bss, 8-byte aligned. */
     for (size_t i = 0; i < lx->ngsyms; i++) {
         GSym *g = &lx->gsyms[i];
@@ -1066,6 +1304,8 @@ static uint64_t section_va(const Linker *lx, const CoffObj *o, size_t seci) {
     const CoffSection *cs = &o->secs[seci];
     if (cs->group == GRP_TLSZ)
         return group_va(lx, GRP_TLS) + lx->groups[GRP_TLS].len + cs->group_off;
+    if (cs->group == GRP_CTOR)
+        return group_va(lx, GRP_RDATA) + cs->group_off;
     return group_va(lx, cs->group) + cs->group_off;
 }
 
@@ -1097,9 +1337,14 @@ static int sym_va(Linker *lx, CoffObj *obj, int symidx, uint64_t *va, uint64_t *
     *secbase = 0;
     if (sym->section > 0 && sym->storage != 2) {
         /* Local definition: this object's own section (placed_section_va
-         * follows a discarded COMDAT copy to the placed one). */
-        *secbase = placed_section_va(lx, obj, (size_t)sym->section - 1);
-        *va = *secbase + sym->value;
+         * follows a discarded COMDAT copy to the placed one). SECREL is
+         * section-relative to the OUTPUT section, so secbase is the
+         * output group's base, not the input section's. */
+        CoffSection *cs = &obj->secs[sym->section - 1];
+        int eg = cs->group == GRP_CTOR ? GRP_RDATA : cs->group;
+        int eg2 = eg == GRP_TLSZ ? GRP_TLS : eg;
+        *secbase = group_va(lx, eg2);
+        *va = placed_section_va(lx, obj, (size_t)sym->section - 1) + sym->value;
         return 1;
     }
     /* External definitions resolve through the global table so a COMDAT
@@ -1115,8 +1360,13 @@ static int sym_va(Linker *lx, CoffObj *obj, int symidx, uint64_t *va, uint64_t *
     switch (g->kind) {
     case GS_DEFINED: {
         CoffSymbol *ds = &g->obj->syms[g->symidx];
-        *secbase = placed_section_va(lx, g->obj, (size_t)ds->section - 1);
-        *va = *secbase + ds->value;
+        {
+            CoffSection *cs = &g->obj->secs[ds->section - 1];
+            int eg = cs->group == GRP_CTOR ? GRP_RDATA : cs->group;
+            int eg2 = eg == GRP_TLSZ ? GRP_TLS : eg;
+            *secbase = group_va(lx, eg2);
+        }
+        *va = placed_section_va(lx, g->obj, (size_t)ds->section - 1) + ds->value;
         return 1;
     }
     case GS_COMMON:
@@ -1135,6 +1385,26 @@ static int sym_va(Linker *lx, CoffObj *obj, int symidx, uint64_t *va, uint64_t *
     }
     case GS_TLS_INDEX:
         *va = group_va(lx, GRP_DATA) + lx->tls_index_off;
+        *secbase = *va;
+        return 1;
+    case GS_CTOR_LIST:
+        *va = group_va(lx, GRP_RDATA) + lx->ctor_list_off;
+        *secbase = *va;
+        return 1;
+    case GS_DTOR_LIST:
+        *va = group_va(lx, GRP_RDATA) + lx->dtor_list_off;
+        *secbase = *va;
+        return 1;
+    case GS_PSEUDO_LIST:
+        *va = group_va(lx, GRP_RDATA) + lx->pseudo_list_off;
+        *secbase = *va;
+        return 1;
+    case GS_TLS_START:
+        *va = group_va(lx, GRP_TLS);
+        *secbase = *va;
+        return 1;
+    case GS_TLS_END:
+        *va = group_va(lx, GRP_TLS) + lx->groups[GRP_TLS].len + lx->groups[GRP_TLSZ].len;
         *secbase = *va;
         return 1;
     case GS_IMAGEBASE:
@@ -1169,7 +1439,8 @@ static int apply_relocations(Linker *lx) {
                 snprintf(msg, sizeof msg, "relocation into zero-filled section %s of %s", cs->name, o->label);
                 return link_fail(lx, msg);
             }
-            Buf *buf = &lx->groups[cs->group];
+            int eg = cs->group == GRP_CTOR ? GRP_RDATA : cs->group;
+            Buf *buf = &lx->groups[eg];
             for (uint32_t ri = 0; ri < cs->nreloc; ri++) {
                 const uint8_t *r = cs->relocs + (size_t)ri * 10;
                 uint32_t off = rd32(r);
@@ -1178,7 +1449,7 @@ static int apply_relocations(Linker *lx) {
                 uint64_t loc_off = cs->group_off + off;
                 uint64_t va, secbase;
                 if (!sym_va(lx, o, (int)symidx, &va, &secbase)) return 0;
-                uint64_t p = group_va(lx, cs->group) + loc_off;
+                uint64_t p = group_va(lx, eg) + loc_off;
                 switch (type) {
                 case 0x0001: /* ADDR64 */
                     if (loc_off + 8 > buf->len) return link_fail(lx, "relocation out of bounds");
@@ -1443,7 +1714,7 @@ static int emit_pe(Linker *lx, const char *output) {
         if (used) ndesc_bytes += 20;
     }
     import_size = (uint32_t)(ndesc_bytes + 20);
-    if (lx->tls_needed) tls_rva_dir = (uint32_t)(lx->group_rva[GRP_RDATA] + lx->tls_dir_off);
+    if (lx->tls_dir_emitted) tls_rva_dir = (uint32_t)(lx->group_rva[GRP_RDATA] + lx->tls_dir_off);
 
     uint8_t hdr[64 + 4 + 20 + 240];
     memset(hdr, 0, sizeof hdr);
@@ -1525,7 +1796,12 @@ static int emit_pe(Linker *lx, const char *output) {
 }
 
 static int layout_and_link(Linker *lx, const char *output) {
-    if (lx->tls_needed) {
+    /* Both modes emit the TLS directory ld would: the loader calls the
+     * .CRT$XLC callbacks per thread (reason 1 at load, 2 per new thread),
+     * which is what initializes per-thread storage in worker threads.
+     * Without it the first allocation on a worker thread crashes. */
+    lx->tls_dir_emitted = lx->tls_needed;
+    if (lx->tls_dir_emitted) {
         size_t off;
         if (!buf_align(&lx->groups[GRP_RDATA], 8, &off)) return link_fail(lx, "out of memory");
         lx->tls_dir_off = off;
@@ -1578,11 +1854,12 @@ static int layout_and_link(Linker *lx, const char *output) {
     }
     free(dll_ilt); free(dll_iat); free(dll_name); free(dll_used);
     if (!apply_relocations(lx)) return 0;
-    if (lx->tls_needed) {
+    if (lx->tls_dir_emitted) {
         /* The TLS directory carries absolute addresses; a rebased image
-         * needs DIR64 entries for its three address fields. */
+         * needs DIR64 entries for its four address fields. */
         uint32_t td = (uint32_t)(lx->group_rva[GRP_RDATA] + lx->tls_dir_off);
-        if (!note_site(lx, td) || !note_site(lx, td + 8) || !note_site(lx, td + 16)) return 0;
+        if (!note_site(lx, td) || !note_site(lx, td + 8) || !note_site(lx, td + 16) ||
+            !note_site(lx, td + 24)) return 0;
     }
     if (!build_reloc_section(lx, &lx->reloc_buf)) return 0;
     if (lx->reloc_buf.len) {
@@ -1590,23 +1867,36 @@ static int layout_and_link(Linker *lx, const char *output) {
         cursor = lx->reloc_rva + align_up(lx->reloc_buf.len, 0x1000);
     }
     (void)cursor;
-    if (lx->tls_needed) {
+    if (lx->tls_dir_emitted) {
         uint8_t *td = lx->groups[GRP_RDATA].data + lx->tls_dir_off;
         uint64_t tls_va = group_va(lx, GRP_TLS);
+        uint64_t index_va = group_va(lx, GRP_DATA) + lx->tls_index_off;
+        int gi = gsym_find(lx, "_tls_index");
+        if (gi >= 0 && lx->gsyms[gi].kind == GS_DEFINED) {
+            GSym *g = &lx->gsyms[gi];
+            CoffSymbol *ds = &g->obj->syms[g->symidx];
+            index_va = placed_section_va(lx, g->obj, (size_t)ds->section - 1) + ds->value;
+        }
         wr64(td + 0, tls_va);
         wr64(td + 8, tls_va + lx->groups[GRP_TLS].len);
-        wr64(td + 16, group_va(lx, GRP_DATA) + lx->tls_index_off);
-        wr64(td + 24, 0);
+        wr64(td + 16, index_va);
+        wr64(td + 24, lx->have_tls_callbacks
+                          ? group_va(lx, GRP_RDATA) + lx->tls_callbacks_off
+                          : 0);
         wr32(td + 32, (uint32_t)lx->groups[GRP_TLSZ].len);
         wr32(td + 36, 0);
     }
-    int gi = gsym_find(lx, "orbit_start");
-    if (gi < 0 || lx->gsyms[gi].kind != GS_DEFINED)
-        return link_fail(lx, "entry symbol orbit_start is not defined");
     {
+        const char *entry_name = lx->entry_symbol ? lx->entry_symbol : "orbit_start";
+        int gi = gsym_find(lx, entry_name);
+        if (gi < 0 || lx->gsyms[gi].kind != GS_DEFINED) {
+            char msg[256];
+            snprintf(msg, sizeof msg, "entry symbol %s is not defined", entry_name);
+            return link_fail(lx, msg);
+        }
         GSym *g = &lx->gsyms[gi];
         CoffSymbol *ds = &g->obj->syms[g->symidx];
-        lx->entry_rva = section_va(lx, g->obj, (size_t)ds->section - 1) + ds->value - PE_IMAGE_BASE;
+        lx->entry_rva = placed_section_va(lx, g->obj, (size_t)ds->section - 1) + ds->value - PE_IMAGE_BASE;
     }
     return emit_pe(lx, output);
 }
@@ -1701,6 +1991,8 @@ static void linker_free(Linker *lx) {
     free(lx->included);
     for (size_t i = 0; i < lx->ncomdat; i++) free(lx->comdat_seen[i]);
     free(lx->comdat_seen);
+    free(lx->ctor_secs);
+    free(lx->ctor_objs);
     for (size_t i = 0; i < lx->ngsyms; i++) free(lx->gsyms[i].name);
     free(lx->gsyms);
     for (size_t i = 0; i < lx->nimports; i++) free(lx->imports[i].impname);
@@ -1725,12 +2017,47 @@ static int provider_add_opt(Linker *lx, const char *path, ProvKind kind, const c
     return provider_add(lx, path, kind, dll);
 }
 
+/* Read and parse one object file (the R6 object or a start-up object). */
+static CoffObj *read_cobject(Linker *lx, const char *path) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) {
+        link_failf(lx, "cannot open object %s", path);
+        return NULL;
+    }
+    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); link_fail(lx, "cannot size object"); return NULL; }
+    long end = ftell(fp);
+    if (end < 0 || fseek(fp, 0, SEEK_SET) != 0) { fclose(fp); link_fail(lx, "cannot size object"); return NULL; }
+    uint8_t *buf = (uint8_t *)malloc((size_t)end ? (size_t)end : 1);
+    if (!buf) { fclose(fp); link_fail(lx, "out of memory"); return NULL; }
+    size_t got = fread(buf, 1, (size_t)end, fp);
+    fclose(fp);
+    char tmp[512];
+    CoffObj *o = coff_parse(buf, got, path, tmp, sizeof tmp);
+    if (!o) {
+        free(buf);
+        link_fail(lx, tmp);
+        return NULL;
+    }
+    o->owned = buf;
+    return o;
+}
+
+static int resolve_all(Linker *lx) {
+    for (;;) {
+        int n = resolve_pass(lx);
+        if (n < 0) return 0;
+        if (n == 0) return 1;
+    }
+}
+
 int r6_pe_link(const char *obj_path, const char *runtime_a,
                const char *sqlite_lib, int uses_net,
                const char *libgcc_a, const char *libmingwex_a,
                const char *libmingw32_a, const char *libmsvcrt_a,
                const char *libkernel32_a, const char *libadvapi32_a,
                const char *libws2_32_a, const char *msvcrt_dll,
+               const char *crt2_path, const char *crtbegin_path,
+               const char *crtend_path, const char *entry_symbol,
                const char *output, char *error, size_t error_cap) {
     Linker lx;
     memset(&lx, 0, sizeof lx);
@@ -1755,33 +2082,25 @@ int r6_pe_link(const char *obj_path, const char *runtime_a,
     if (!provider_add_opt(&lx, libadvapi32_a, PROV_IMPORT, "ADVAPI32.dll")) goto done;
     if (!build_symbol_index(&lx)) goto done;
     if (msvcrt_dll && !load_exports(&lx, msvcrt_dll)) goto done;
-    {
-        FILE *fp = fopen(obj_path, "rb");
-        if (!fp) {
-            link_failf(&lx, "cannot open object %s", obj_path);
-            goto done;
-        }
-        if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); link_fail(&lx, "cannot size object"); goto done; }
-        long end = ftell(fp);
-        if (end < 0 || fseek(fp, 0, SEEK_SET) != 0) { fclose(fp); link_fail(&lx, "cannot size object"); goto done; }
-        uint8_t *buf = (uint8_t *)malloc((size_t)end ? (size_t)end : 1);
-        if (!buf) { fclose(fp); link_fail(&lx, "out of memory"); goto done; }
-        size_t got = fread(buf, 1, (size_t)end, fp);
-        fclose(fp);
-        char tmp[256];
-        lx.main_obj = coff_parse(buf, got, obj_path, tmp, sizeof tmp);
-        if (!lx.main_obj) {
-            free(buf);
-            link_fail(&lx, tmp);
-            goto done;
-        }
-        lx.main_obj->owned = buf;
+    lx.entry_symbol = entry_symbol;
+    lx.crt_mode = crt2_path != NULL;
+    if (lx.crt_mode) {
+        CoffObj *crt2 = read_cobject(&lx, crt2_path);
+        if (!crt2) goto done;
+        if (!register_object(&lx, crt2)) goto done;
+        CoffObj *crtbegin = read_cobject(&lx, crtbegin_path);
+        if (!crtbegin) goto done;
+        if (!register_object(&lx, crtbegin)) goto done;
     }
+    lx.main_obj = read_cobject(&lx, obj_path);
+    if (!lx.main_obj) goto done;
     if (!register_object(&lx, lx.main_obj)) goto done;
-    for (;;) {
-        int n = resolve_pass(&lx);
-        if (n < 0) goto done;
-        if (n == 0) break;
+    if (!resolve_all(&lx)) goto done;
+    if (lx.crt_mode) {
+        CoffObj *crtend = read_cobject(&lx, crtend_path);
+        if (!crtend) goto done;
+        if (!register_object(&lx, crtend)) goto done;
+        if (!resolve_all(&lx)) goto done;
     }
     for (size_t i = 0; i < lx.ngsyms; i++) {
         GSym *g = &lx.gsyms[i];
