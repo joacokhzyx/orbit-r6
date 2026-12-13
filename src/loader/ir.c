@@ -93,7 +93,7 @@ typedef struct {
 
 #define KEY(s) { s, (unsigned char)(sizeof(s) - 1) }
 
-#define OBJ_KEYS_MAX 16
+#define OBJ_KEYS_MAX 20
 
 typedef struct {
     JNode *v[OBJ_KEYS_MAX];
@@ -278,14 +278,16 @@ enum {
     F_NAME, F_PARAMS, F_PARAMTYPES, F_INSTRUCTIONS, F_REGISTERCOUNT,
     F_REGISTERTYPES, F_RETURNTYPE, F_ISEXTERN, F_ROUTEMETHOD, F_ROUTEPATH,
     F_ROUTEHASLIMIT, F_ROUTELIMITRATE, F_ROUTELIMITWINDOWMS,
-    F_ROUTELIMITBURST, F_EXPORT, F_KEY_COUNT
+    F_ROUTELIMITBURST, F_EXPORT, F_ROUTEHASBUDGET, F_ROUTEBUDGETTIMEUS,
+    F_ROUTEBUDGETMEMBYTES, F_ROUTEBUDGETDBOPS, F_KEY_COUNT
 };
 static const Key function_keys[F_KEY_COUNT] = {
     KEY("name"), KEY("params"), KEY("paramTypes"), KEY("instructions"),
     KEY("registerCount"), KEY("registerTypes"), KEY("returnType"),
     KEY("isExtern"), KEY("routeMethod"), KEY("routePath"), KEY("routeHasLimit"),
     KEY("routeLimitRate"), KEY("routeLimitWindowMs"), KEY("routeLimitBurst"),
-    KEY("export")
+    KEY("export"), KEY("routeHasBudget"), KEY("routeBudgetTimeUs"),
+    KEY("routeBudgetMemBytes"), KEY("routeBudgetDbOps")
 };
 _Static_assert(F_KEY_COUNT <= OBJ_KEYS_MAX, "function schema exceeds the view");
 
@@ -351,8 +353,22 @@ static bool parse_function(Parser*p,JNode*x,R6Function*f){
         return false;
     }
     if(!number(p,ov.v[F_ROUTELIMITRATE],INT32_MIN,INT32_MAX,&f->route.limit_rate)||!number(p,ov.v[F_ROUTELIMITWINDOWMS],INT32_MIN,INT32_MAX,&f->route.limit_window_ms)||!number(p,ov.v[F_ROUTELIMITBURST],INT32_MIN,INT32_MAX,&f->route.limit_burst))return false;
+    /* Budget keys are optional and emitted only with a budget. When the
+     * flag is present it must be true with all three values, each in
+     * range (time/mem > 0, db >= 0), matching the checker's rules. */
+    f->route.has_budget=false;
+    f->route.budget_time_us=0;
+    f->route.budget_mem_bytes=0;
+    f->route.budget_db_ops=0;
+    if(ov.present&(1u<<F_ROUTEHASBUDGET)){
+        if(!boolean(p,ov.v[F_ROUTEHASBUDGET],&f->route.has_budget)||!f->route.has_budget){fail(p,"E_SCHEMA","routeHasBudget must be true when present");return false;}
+        if(!(ov.present&(1u<<F_ROUTEBUDGETTIMEUS))||!(ov.present&(1u<<F_ROUTEBUDGETMEMBYTES))||!(ov.present&(1u<<F_ROUTEBUDGETDBOPS))){fail(p,"E_SCHEMA","route budget values are required with routeHasBudget");return false;}
+        if(!number(p,ov.v[F_ROUTEBUDGETTIMEUS],1,INT64_MAX,&f->route.budget_time_us)||!number(p,ov.v[F_ROUTEBUDGETMEMBYTES],1,INT64_MAX,&f->route.budget_mem_bytes)||!number(p,ov.v[F_ROUTEBUDGETDBOPS],0,INT64_MAX,&f->route.budget_db_ops))return false;
+    }else if((ov.present&(1u<<F_ROUTEBUDGETTIMEUS))||(ov.present&(1u<<F_ROUTEBUDGETMEMBYTES))||(ov.present&(1u<<F_ROUTEBUDGETDBOPS))){
+        fail(p,"E_SCHEMA","route budget values require routeHasBudget");return false;
+    }
     bool plain=!f->route.method[0],empty_path=!f->route.path[0];
-    if(plain!=empty_path||(plain&&(f->route.has_limit||f->route.limit_rate||f->route.limit_window_ms||f->route.limit_burst))){fail(p,"E_SCHEMA","route fields are inconsistent");return false;}
+    if(plain!=empty_path||(plain&&(f->route.has_limit||f->route.limit_rate||f->route.limit_window_ms||f->route.limit_burst||f->route.has_budget))){fail(p,"E_SCHEMA","route fields are inconsistent");return false;}
     f->has_route=!plain;
     return true;
 }

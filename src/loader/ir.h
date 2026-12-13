@@ -60,6 +60,12 @@ typedef struct {
 typedef struct {
     char *method, *path; bool has_limit;
     int64_t limit_rate, limit_window_ms, limit_burst;
+    /* Source-declared per-request budget (ir-protocol route fields,
+     * emitted only when has_budget): time in microseconds, memory in
+     * bytes, database operations as a count. Parsed and stored here;
+     * codegen does not enforce them yet. */
+    bool has_budget;
+    int64_t budget_time_us, budget_mem_bytes, budget_db_ops;
 } R6Route;
 typedef struct {
     char *name; size_t param_count; char **params, **param_types;
