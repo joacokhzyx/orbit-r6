@@ -55,8 +55,10 @@ the flags of the previous comparison (D-M1-66). `peephole.c` drops the reload
 of a slot just stored (D-M1-67). `regalloc.c` moves the hottest slots of each
 function into registers that survive a call. In Win64 those are seven integer
 registers (rbx, rsi, rdi and r12-r15) and nine vector registers. In System V
-they are five integer registers (rbx and r12-r15) and no vector register
-(D-M1-68, D-M1-119).
+they are five integer registers (rbx and r12-r15) and seven vector registers
+(xmm8-xmm14) that hold a float slot only over an interval containing no call,
+because every System V vector register is caller-saved (D-M1-68, D-M1-119,
+D-M1-150).
 
 `peephole.c` uses per-target use and definition sets for `call`. In System V a
 call uses the whole integer argument bank (`rdi`, `rsi`, `rdx`, `rcx`, `r8`,
@@ -152,7 +154,8 @@ reserves 32 bytes of shadow space and keeps stack alignment. An integer return
 is in `RAX` and a float in `XMM0`. Seven integer and nine vector registers
 survive a call. System V: the integer bank `rdi`/`rsi`/`rdx`/`rcx`/`r8`/`r9`
 and the vector bank `xmm0`-`xmm7` fill separately; there is no shadow space;
-five integer registers (`rbx`, `r12`-`r15`) survive and no vector register; an
+five integer registers (`rbx`, `r12`-`r15`) survive a call, and float slots are
+promoted to `xmm8`-`xmm14` only over call-free intervals (D-M1-150); an
 integer return is in `RAX` and a float in `XMM0`. `orbit_print` is
 `void(const char*)` on both. Win64 links the net-only runtime plus `-lws2_32`.
 
