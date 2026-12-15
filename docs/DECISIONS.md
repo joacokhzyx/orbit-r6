@@ -6688,3 +6688,32 @@ English. Documents retired on 2026-10-31, such as `M1_REPORT.md` and
     including one deliberately unclassified mnemonic).
   - Negative control: on a copy with shrq/shlq removed from READS2
     the audit fails with exactly those two listed.
+
+## D-M1-150 - Promote System V float slots to xmm8-xmm14 over call-free intervals
+
+- Date: 2026-12-15.
+- Decision: `regalloc.c` keeps separate GP/XMM pools. Win64 promotes float
+  slots to its nine callee-saved vector registers (xmm6-xmm14), unchanged.
+  System V previously sized the vector pool to zero (`XMM_USABLE 0`,
+  D-M1-119) because every SysV vector register is caller-saved, so each
+  float operation paid a load and a store through its frame slot. The SysV
+  pool is now xmm8-xmm14 -- xmm0-xmm7 stay the argument bank and xmm0/xmm1/
+  xmm15 stay generator scratch -- and a SysV float candidate is dropped
+  when its back-edge-extended interval contains a `call` or overlaps a loop
+  whose body contains a call; a slot live across a call keeps its stack
+  home. `mentions_saved_register` uses threshold 8 on System V so the
+  generator's own xmm6/xmm7 argument spills no longer disable the stage
+  for the whole function. This supersedes the no-vector-register half of
+  D-M1-119; the argument banks in `win64.c` do not change. The saved-area
+  machinery (`.seh_setframe` is emitted on both targets) is reused as-is.
+- Evidence:
+  - `tests/diff/fixtures/104-sysv-xmm-promotion.{orb,json}`: nine float
+    arguments (the ninth is a stack argument on System V), a float
+    accumulator live across a call in every loop iteration, and a
+    call-free dependent float loop; exit 42, stdout decided by the oracle.
+  - `84-float-registers` is unchanged and remains the negative control:
+    floats live across recursive and leaf calls must keep matching the
+    oracle byte for byte.
+  - Branch and develop CI evidence is recorded in the merge commit that
+    lands this entry; the float_loop performance proof is the pinned-R6
+    perf gate in orbit-lang (Linux native/c run ratio), not a local time.

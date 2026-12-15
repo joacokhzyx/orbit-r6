@@ -115,6 +115,7 @@ and the catalogue says so.
 | `97-div-zero` | Division by zero prints 42, then the runtime message on stderr, and exits 2 | 2 | `42\r\n` |
 | `98-div-overflow` | `INT64_MIN` division and modulo edges; `INT64_MIN % -1` reports overflow | 2 | `-4611686018427387904\r\n-2\r\n-9223372036854775807\r\n0\r\n` |
 | `99-div-by-constant-64` | `/` and `%` by 44 64-bit constants against parameter division | 42 | `0\r\n-7835353680425529040\r\n-6476564002640978153\r\n6476564002640978155\r\n-25\r\n` |
+| `104-sysv-xmm-promotion` | Nine float arguments, a float accumulator live across calls in a loop, and a call-free dependent float loop (D-M1-150) | 42 | three printed values; the oracle decides |
 | `100-int64-wrap` | 64-bit wrap on `+`, `-`, `*` and unary `-`; shifts masked with 63; 3^40 | 42 | 24 lines; the oracle decides |
 | `102-divmod-loop-const` | Loop of `(i % 97) * (i % 13)`; dead divisor materializations must not change the result (D-M1-147) | 42 | `acc=568766\r\n` |
 | `103-divmod-loop-var` | Loop with a mutating variable divisor plus a constant division after it; neither may be disturbed (D-M1-147) | 42 | `acc=96679\r\ntail=11\r\n` |

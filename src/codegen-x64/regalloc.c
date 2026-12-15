@@ -22,16 +22,19 @@
 
 /* Win64 keeps seven integer registers across a call and nine vector ones.
  * System V keeps five integer registers (rbx, r12-r15); rdi/rsi are argument
- * registers there, and every vector register is caller-saved, so none is
- * allocated. */
+ * registers there. Its vector registers are all caller-saved, so the SysV
+ * vector pool is xmm8-xmm14 (xmm0-xmm7 are the argument bank and xmm0/xmm1/
+ * xmm15 are generator scratch) and a float slot is promoted only over an
+ * interval that contains no call -- see the SysV filter in process_function.
+ * On Win64 the pool is callee-saved, so no such filter applies. */
 #if R6_TARGET_WIN64
 #define REG_COUNT 7
 #define XMM_COUNT 9
 #define XMM_USABLE XMM_COUNT
 #else
 #define REG_COUNT 5
-#define XMM_COUNT 9
-#define XMM_USABLE 0
+#define XMM_COUNT 7
+#define XMM_USABLE XMM_COUNT
 #endif
 #define MAX_REFS 4
 /* A register costs a push and a reload; it is kept when the weights of its
@@ -50,8 +53,13 @@ static const char *const REG_NAMES[REG_COUNT][3] = {
     {"%r15", "%r15d", "%r15b"}};
 #endif
 
+#if R6_TARGET_WIN64
 static const char *const XMM_NAMES[XMM_COUNT] = {"%xmm6", "%xmm7", "%xmm8", "%xmm9", "%xmm10",
                                                  "%xmm11", "%xmm12", "%xmm13", "%xmm14"};
+#else
+static const char *const XMM_NAMES[XMM_COUNT] = {"%xmm8", "%xmm9", "%xmm10", "%xmm11", "%xmm12",
+                                                 "%xmm13", "%xmm14"};
+#endif
 
 typedef struct {
     char *p;
@@ -288,7 +296,14 @@ static bool mentions_saved_register(const char *line, size_t len) {
             int v = 0;
             size_t d;
             for (d = start + 3; d < start + n; ++d) v = v * 10 + (line[d] - '0');
+#if R6_TARGET_WIN64
             if (v >= 6 && v <= 14) return true;
+#else
+            /* xmm6/xmm7 are SysV argument registers the generator names for
+             * the seventh and eighth float argument; only the promotion
+             * pool (xmm8-xmm14) makes a function unsafe to touch. */
+            if (v >= 8 && v <= 14) return true;
+#endif
         }
         if (n >= 3 && line[start] == 'r' && line[start + 1] == '1' && line[start + 2] >= '2' &&
             line[start + 2] <= '5' && (n == 3 || (n == 4 && (line[start + 3] == 'd' ||
@@ -404,7 +419,8 @@ typedef struct {
     long *depth_delta;
     Slot *slots;
     Candidate *candidates;
-    size_t label_cap, edge_cap, delta_cap, slot_cap, candidate_cap;
+    size_t *calls;
+    size_t label_cap, edge_cap, delta_cap, slot_cap, candidate_cap, call_cap;
 } Work;
 
 static bool work_reserve(void **p, size_t *cap, size_t need, size_t size) {
@@ -426,7 +442,7 @@ static bool process_function(Buffer *out, const Lines *l, size_t first, size_t e
     size_t i, p_sub = 0, p_alloc = 0, p_end = 0, marker = 0, p_fp = 0, p_setframe = 0;
     bool found_fp = false, found_setframe = false;
     unsigned long long plain_end = 0, lo = 1, hi = 0, frame = 0;
-    size_t nlabels = 0, nedges = 0, nslots, ncand = 0, used = 0, k;
+    size_t nlabels = 0, nedges = 0, ncalls = 0, nslots, ncand = 0, used = 0, k;
     bool found_sub = false, found_alloc = false, found_end = false, found_marker = false;
     bool safe = true;
     unsigned long long reg_weight[REG_COUNT];
@@ -487,7 +503,8 @@ static bool process_function(Buffer *out, const Lines *l, size_t first, size_t e
                           sizeof *w->depth_delta) ||
             !work_reserve((void **)&w->slots, &w->slot_cap, nslots, sizeof *w->slots) ||
             !work_reserve((void **)&w->candidates, &w->candidate_cap, nslots,
-                          sizeof *w->candidates))
+                          sizeof *w->candidates) ||
+            !work_reserve((void **)&w->calls, &w->call_cap, end - first, sizeof *w->calls))
             return false;
         memset(w->depth_delta, 0, (end - first + 2) * sizeof *w->depth_delta);
         for (i = body; i < end; ++i) {
@@ -497,6 +514,9 @@ static bool process_function(Buffer *out, const Lines *l, size_t first, size_t e
                 w->labels[nlabels].name = line;
                 w->labels[nlabels].len = len - 1;
                 w->labels[nlabels++].line = i;
+            } else if (line_starts(l, i, "\tcallq") || line_starts(l, i, "\tcall ") ||
+                       line_starts(l, i, "\tcall *") || line_is(l, i, "\tcall")) {
+                w->calls[ncalls++] = i;
             } else if (mentions_saved_register(line, len)) {
                 safe = false;
             } else if (line_is(l, i, "\tret") && !line_is(l, i - 1, "\tleave")) {
@@ -613,6 +633,34 @@ static bool process_function(Buffer *out, const Lines *l, size_t first, size_t e
                 }
             }
         } while (changed);
+#if !R6_TARGET_WIN64
+        /* Every SysV vector register is caller-saved, so a float slot may be
+         * promoted only when its (back-edge extended) interval holds no call
+         * and overlaps no loop whose body contains a call. A slot live
+         * across a call keeps its stack home. Soundness rests on the same
+         * generator invariant as the interval extension above: every loop
+         * is a recorded back-edge (is_jump mnemonic, .L target), so a call
+         * on any def-to-use loop excursion overlaps a recorded span. */
+        {
+            size_t kept = 0, ci, ei, ki;
+            bool crosses;
+            for (ki = 0; ki < ncand; ++ki) {
+                crosses = false;
+                if (cand[ki].fl) {
+                    for (ci = 0; ci < ncalls && !crosses; ++ci)
+                        crosses = w->calls[ci] >= cand[ki].first && w->calls[ci] <= cand[ki].last;
+                    for (ei = 0; ei < nedges && !crosses; ++ei) {
+                        size_t span_lo = w->edges[ei].to, span_hi = w->edges[ei].from;
+                        if (cand[ki].first > span_hi || cand[ki].last < span_lo) continue;
+                        for (ci = 0; ci < ncalls; ++ci)
+                            if (w->calls[ci] >= span_lo && w->calls[ci] <= span_hi) { crosses = true; break; }
+                    }
+                }
+                if (!crosses) cand[kept++] = cand[ki];
+            }
+            ncand = kept;
+        }
+#endif
         qsort(cand, ncand, sizeof *cand, candidate_compare);
         for (cls = 0; cls < 2; ++cls) {
             int nregs = cls ? XMM_USABLE : REG_COUNT;
@@ -826,6 +874,7 @@ bool r6_regalloc_win64(TextBuf *t, char *error, size_t error_capacity) {
     free(work.depth_delta);
     free(work.slots);
     free(work.candidates);
+    free(work.calls);
     return true;
 oom:
     snprintf(error, error_capacity, "out of memory allocating registers");
@@ -838,5 +887,6 @@ fail:
     free(work.depth_delta);
     free(work.slots);
     free(work.candidates);
+    free(work.calls);
     return false;
 }
